@@ -388,6 +388,30 @@ python retention.py
 
 Archive files are written to `data/archive/` as `CSV.gz`.
 
+### Database health
+
+Run the read-only health report from the repository directory using the same
+database and archive configuration as the running services:
+
+```bash
+python db_health.py
+systemctl list-timers kiln-retention.timer --all --no-pager
+journalctl -u kiln-retention.service -n 30 --no-pager
+```
+
+The report shows the sample count, archive-eligible rows, oldest/newest data,
+database and WAL size, reusable pages, archive size, and disk space. To run
+an additional SQLite integrity check, use `python db_health.py --quick-check`
+when the kiln is idle. This utility does not archive, delete or compact rows.
+
+SQLite reuses free pages left by deletion; a database that does not shrink
+after retention does not necessarily need maintenance. Back up the database
+before considering VACUUM, and perform any major maintenance between firings.
+The retention service only archives the raw temperature table (six columns in
+the compressed CSV) and prunes old archives according to the configured file
+retention. Keep separate backups for long-term firing history and diagnostics.
+
+
 ## Running As A Service
 
 Verified on Pi host `kiln-spy`: the service starts at boot, logs live samples, and survives a reboot.
