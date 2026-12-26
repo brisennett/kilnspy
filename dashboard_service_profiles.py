@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dashboard_service_core import *
+from profiles import empirical_profiles
 
 def parse_profile_row(row: sqlite3.Row) -> FiringProfile:
     segments_data = json.loads(row["segments_json"])
@@ -95,7 +96,7 @@ def fetch_active_profile_run(connection: sqlite3.Connection) -> dict | None:
         started_at = started_at.replace(tzinfo=timezone.utc)
     start_temp_c = float(start_temp_c) if start_temp_c is not None else profile.segments[0].target_temp_c
     state = expected_profile_state(profile, started_at, start_temp_c, datetime.now(timezone.utc))
-    payload = profile_to_payload(profile)
+    payload = profile_to_payload(profile, start_temp_c)
     payload.update(
         {
             "profile_id": profile.id,
@@ -189,6 +190,73 @@ def update_profile(profile_id: int, payload: dict) -> dict:
     finally:
         connection.close()
     return {"ok": True}
+
+
+def install_empirical_profiles() -> list[dict]:
+    """Upsert the two named profiles without changing other saved profiles."""
+    connection = open_readwrite_connection()
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        active = fetch_active_profile_run(connection)
+        results = []
+        for profile in empirical_profiles():
+            validate_profile(profile)
+            segments_json = json.dumps(
+                [segment_to_dict(segment) for segment in profile.segments]
+            )
+            rows = connection.execute(
+                """
+                SELECT id, name, description, cone, segments_json, created_at, updated_at
+                FROM firing_profiles
+                WHERE name = ? COLLATE NOCASE
+                """,
+                (profile.name,),
+            ).fetchall()
+            if len(rows) > 1:
+                raise ValueError(f"Multiple saved profiles named {profile.name}; resolve duplicates first.")
+
+            now = datetime.now(timezone.utc).isoformat()
+            if not rows:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO firing_profiles (
+                        name, description, cone, segments_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (profile.name, profile.description, profile.cone, segments_json, now, now),
+                )
+                profile_id = cursor.lastrowid
+                action = "created"
+            else:
+                existing = parse_profile_row(rows[0])
+                profile_id = existing.id
+                if (
+                    existing.name == profile.name
+                    and existing.cone == profile.cone
+                    and existing.segments == profile.segments
+                ):
+                    action = "unchanged"
+                else:
+                    if active and active["profile_id"] == profile_id:
+                        raise ValueError(f"Stop tracking {profile.name} before updating it.")
+                    connection.execute(
+                        """
+                        UPDATE firing_profiles
+                        SET name = ?, cone = ?, segments_json = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (profile.name, profile.cone, segments_json, now, profile_id),
+                    )
+                    action = "updated"
+            results.append({"id": profile_id, "name": profile.name, "action": action})
+        connection.commit()
+        return results
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
 
 def delete_profile(profile_id: int) -> dict:
     connection = open_readwrite_connection()

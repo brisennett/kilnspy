@@ -2014,16 +2014,19 @@
         return;
       }
 
-      const timeSourcePoints = displayPoints.length ? displayPoints : overlayPoints;
-      const times = timeSourcePoints.map((point) => new Date(point.timestamp_utc).getTime());
+      // Include the full expected curve in the time domain, even when actual
+      // samples do not cover the beginning or end of the selected window.
+      const timeSourcePoints = [...displayPoints, ...overlayPoints].sort(
+        (a, b) => new Date(a.timestamp_utc).getTime() - new Date(b.timestamp_utc).getTime()
+      );
+      const minTime = new Date(timeSourcePoints[0].timestamp_utc).getTime();
+      const maxTime = new Date(timeSourcePoints[timeSourcePoints.length - 1].timestamp_utc).getTime();
       const validTemps = displayPoints
         .map((point) => displayTempFromStoredF(point.temp_f))
         .filter((temp) => temp !== null && Number.isFinite(temp));
       const overlayTemps = overlayPoints
         .map((point) => displayTempFromStoredF(point.temp_f))
         .filter((temp) => temp !== null && Number.isFinite(temp));
-      const minTime = Math.min(...times);
-      const maxTime = Math.max(...times);
       const combinedTemps = [...validTemps, ...overlayTemps];
       const minTemp = combinedTemps.length ? Math.min(...combinedTemps) : 0;
       const maxTemp = combinedTemps.length ? Math.max(...combinedTemps) : 1;
@@ -2251,7 +2254,7 @@
           <td>${profile.name}<div class="subtle">${profile.description || "no description"}</div></td>
           <td>${profile.cone || "--"}</td>
           <td>${profile.segments.length}</td>
-          <td>${formatDuration(profile.total_duration_seconds || 0)}</td>
+          <td>${isActive ? formatDuration(currentProfileRun.total_duration_seconds) : formatDuration(profile.total_duration_seconds || 0) + " + first ramp"}</td>
           <td>
             <div class="profile-list-actions">
               <button type="button" data-profile-activate="${profile.id}">${isActive ? "Restart Tracking" : "Track"}</button>

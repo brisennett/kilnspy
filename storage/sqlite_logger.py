@@ -3,10 +3,13 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from config import SQLITE_SYNCHRONOUS_MODE
 from alerts import AlertEvent, AlertRule
-from sensor.common import TemperatureSample
+
+if TYPE_CHECKING:
+    from sensor.common import TemperatureSample
 
 
 class SQLiteLogger:

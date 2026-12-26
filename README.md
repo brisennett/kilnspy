@@ -242,6 +242,28 @@ Profiles do not control the kiln in this release. They are used to:
 
 Starting or restarting profile tracking captures the current latest good kiln temperature as the profile start temperature when available.
 
+To install or update the empirical manual four-switch profiles, stop profile tracking
+if you are currently using either of these profiles, then run from the repository
+directory on the Pi (using the same database configuration as the dashboard):
+
+```bash
+source .venv/bin/activate
+python install_empirical_profiles.py
+```
+
+This installs **Cone 04 Bisque (10-Hr Heat Sandwich)** and
+**Cone 6 Glaze (Layered Glazes + Peak Soak)**. The installer matches names
+case-insensitively, preserves existing matching profile IDs and descriptions, and leaves unrelated
+profiles untouched. Re-running it with unchanged data is safe. It will not modify
+a matching profile while it is being tracked. Refresh the Profiles tab to see the
+results.
+
+These empirical temperatures and durations describe the observed kiln behavior;
+they are tracking references, not automatic firing controls or substitutes for
+the kiln sitter and witness cones. Actual duration depends on the captured start
+temperature. The chart includes ramp and soak endpoints even at coarse history
+resolutions, so the 20-minute glaze soak remains visible.
+
 ## Camera
 
 The dashboard can trigger a manual still capture using `rpicam-still` and show the latest snapshot.
