@@ -23,6 +23,38 @@ class FiringProfile:
     updated_at: str | None = None
 
 
+def empirical_profiles() -> list[FiringProfile]:
+    """Manual four-switch tracking profiles derived from observed firings."""
+    return [
+        FiringProfile(
+            id=None,
+            name="Cone 04 Bisque (10-Hr Heat Sandwich)",
+            description="Empirical four-switch bisque tracking profile.",
+            cone="04",
+            segments=[
+                ProfileSegment("Candling", 149.0, 55.0, 0.0),
+                ProfileSegment("Mid Climb", 510.0, 125.0, 0.0),
+                ProfileSegment("Quartz Inversion", 635.0, 58.0, 0.0),
+                ProfileSegment("Carbon Burnout", 816.0, 111.0, 0.0),
+                ProfileSegment("Final Push", 1070.0, 153.0, 0.0),
+            ],
+        ),
+        FiringProfile(
+            id=None,
+            name="Cone 6 Glaze (Layered Glazes + Peak Soak)",
+            description="Empirical four-switch layered glaze tracking profile with a peak soak.",
+            cone="6",
+            segments=[
+                ProfileSegment("Warmup Sandwich", 538.0, 175.0, 0.0),
+                ProfileSegment("Mid Sprint", 871.0, 130.0, 0.0),
+                ProfileSegment("High Push", 1177.0, 145.0, 0.0),
+                ProfileSegment("Maturity Soak", 1180.0, 60.0, 20.0),
+                ProfileSegment("Final Sitter Trip", 1192.0, 100.0, 0.0),
+            ],
+        ),
+    ]
+
+
 def validate_profile(profile: FiringProfile) -> None:
     if not profile.name.strip():
         raise ValueError("profile name is required")
@@ -49,8 +81,10 @@ def segment_to_payload(segment: ProfileSegment) -> dict:
     }
 
 
-def profile_to_payload(profile: FiringProfile) -> dict:
-    total_duration_seconds = profile_total_duration_seconds(profile, None)
+def profile_to_payload(
+    profile: FiringProfile, start_temp_c: float | None = None
+) -> dict:
+    total_duration_seconds = profile_total_duration_seconds(profile, start_temp_c)
     return {
         "id": profile.id,
         "name": profile.name,
@@ -175,30 +209,47 @@ def generate_profile_overlay(
     if query_end < query_start:
         return []
 
-    overlay: list[dict] = []
+    # A chart bucket can be longer than an entire ramp or soak. Keep the
+    # exact phase endpoints as well as regular samples so a coarse history
+    # resolution cannot turn a short soak into a diagonal line.
+    anchors: dict[datetime, tuple[float, str, str]] = {}
+    elapsed_seconds = 0.0
+    current_temp_c = start_temp_c
+    for segment in profile.segments:
+        elapsed_seconds += abs(segment.target_temp_c - current_temp_c) / segment.ramp_rate_c_per_hour * 3600.0
+        ramp_end = started_at + timedelta(seconds=elapsed_seconds)
+        if query_start <= ramp_end <= query_end:
+            anchors[ramp_end] = (segment.target_temp_c, segment.name, "RAMP")
+        if segment.soak_minutes > 0:
+            elapsed_seconds += segment.soak_minutes * 60.0
+            soak_end = started_at + timedelta(seconds=elapsed_seconds)
+            if query_start <= soak_end <= query_end:
+                anchors[soak_end] = (segment.target_temp_c, segment.name, "SOAK")
+        current_temp_c = segment.target_temp_c
+
+    timestamps = {query_start, query_end, *anchors}
     cursor = query_start
     while cursor <= query_end:
-        state = expected_profile_state(profile, started_at, start_temp_c, cursor)
-        overlay.append(
-            {
-                "timestamp_utc": cursor.isoformat(),
-                "temp_c": state["expected_temp_c"],
-                "temp_f": state["expected_temp_f"],
-                "segment_name": state["segment_name"],
-                "phase": state["phase"],
-            }
-        )
+        timestamps.add(cursor)
         cursor += timedelta(seconds=max(1, step_seconds))
 
-    if not overlay or overlay[-1]["timestamp_utc"] != query_end.isoformat():
-        state = expected_profile_state(profile, started_at, start_temp_c, query_end)
+    overlay: list[dict] = []
+    for timestamp in sorted(timestamps):
+        if timestamp in anchors:
+            # Avoid rounding error at sub-second ramp/soak boundaries.
+            temp_c, segment_name, phase = anchors[timestamp]
+        else:
+            state = expected_profile_state(profile, started_at, start_temp_c, timestamp)
+            temp_c = state["expected_temp_c"]
+            segment_name = state["segment_name"]
+            phase = state["phase"]
         overlay.append(
             {
-                "timestamp_utc": query_end.isoformat(),
-                "temp_c": state["expected_temp_c"],
-                "temp_f": state["expected_temp_f"],
-                "segment_name": state["segment_name"],
-                "phase": state["phase"],
+                "timestamp_utc": timestamp.isoformat(),
+                "temp_c": temp_c,
+                "temp_f": c_to_f(temp_c),
+                "segment_name": segment_name,
+                "phase": phase,
             }
         )
 
