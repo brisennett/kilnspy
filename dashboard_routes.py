@@ -21,6 +21,8 @@ from dashboard_services import (
     FIRING_LOG_PHOTOS_DIR,
     activate_profile,
     build_firing_log_markdown,
+    download_firing_log_raw,
+    rebuild_firing_log_report,
     capture_camera_snapshot,
     clone_alert_rule,
     create_alert_rule,
@@ -202,6 +204,22 @@ def handle_get(handler) -> bool:
         handler.send_json_response(fetch_firing_logs(limit=max(1, min(limit, 500))))
         return True
 
+    if parsed_path.path.startswith("/api/firing-logs/") and parsed_path.path.endswith("/raw.csv.gz"):
+        firing_log_id = int(parsed_path.path.split("/")[3])
+        try:
+            body = download_firing_log_raw(firing_log_id)
+        except ValueError as error:
+            handler.send_json_response({"error": str(error)}, status=404)
+            return True
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/gzip")
+        handler.send_header("Content-Disposition", f'attachment; filename="firing-{firing_log_id}.csv.gz"')
+        handler.send_header("Content-Length", str(len(body)))
+        handler.send_header("Cache-Control", "no-store")
+        handler.end_headers()
+        handler.wfile.write(body)
+        return True
+
     if parsed_path.path.startswith("/api/firing-logs/") and parsed_path.path.endswith("/export.md"):
         firing_log_id = int(parsed_path.path.split("/")[3])
         markdown_body = build_firing_log_markdown(firing_log_id)
@@ -359,6 +377,11 @@ def handle_post(handler) -> bool:
         if parsed_path.path.startswith("/api/profiles/") and parsed_path.path.endswith("/activate"):
             profile_id = int(parsed_path.path.split("/")[3])
             handler.send_json_response(activate_profile(profile_id))
+            return True
+
+        if parsed_path.path.startswith("/api/firing-logs/") and parsed_path.path.endswith("/report/rebuild"):
+            firing_log_id = int(parsed_path.path.split("/")[3])
+            handler.send_json_response(rebuild_firing_log_report(firing_log_id))
             return True
 
         if parsed_path.path.startswith("/api/firing-logs/") and parsed_path.path.endswith("/refresh"):

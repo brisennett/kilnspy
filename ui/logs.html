@@ -34,6 +34,7 @@
       flex-direction: column;
       gap: 18px;
     }
+    .card [hidden] { display: none !important; }
     .page-nav {
       display: flex;
       flex-wrap: wrap;
@@ -333,6 +334,19 @@
       </div>
     </section>
 
+    <section class="card">
+      <div class="label">Permanent Temperature Report</div>
+      <p class="subtle" id="reportStatus">Select a firing log to see its saved temperature history.</p>
+      <div class="summary-strip" id="reportStats"></div>
+      <canvas id="reportChart" hidden style="width:100%; height:320px; margin-top:12px;" aria-label="Permanent firing temperature chart"></canvas>
+      <p id="reportLegend" class="subtle" hidden>Solid: actual one-minute average · vertical bars: min/max · dashed: recorded planned profile · gaps are not interpolated.</p>
+      <p class="subtle" id="reportDetails"></p>
+      <div class="button-row">
+        <a id="reportRawLink" class="action-link" href="#" hidden>Download original readings (.csv.gz)</a>
+        <button type="button" id="rebuildReportButton" hidden>Build report</button>
+      </div>
+    </section>
+
     <section class="detail-grid">
       <section class="card">
         <div class="label">Linked Events</div>
@@ -363,6 +377,15 @@
     const resultPhotoCaption = document.getElementById("resultPhotoCaption");
     const resultPhotoFile = document.getElementById("resultPhotoFile");
     let selectedLogId = null;
+    let selectedLog = null;
+    let currentReport = null;
+    const reportStatus = document.getElementById("reportStatus");
+    const reportStats = document.getElementById("reportStats");
+    const reportChart = document.getElementById("reportChart");
+    const reportLegend = document.getElementById("reportLegend");
+    const reportDetails = document.getElementById("reportDetails");
+    const reportRawLink = document.getElementById("reportRawLink");
+    const rebuildReportButton = document.getElementById("rebuildReportButton");
 
     const formatTimestamp = (isoText) => window.KilnUI.formatTimestamp(isoText);
 
@@ -384,6 +407,8 @@
 
     function clearEditor() {
       selectedLogId = null;
+      selectedLog = null;
+      renderReport(null, null);
       firingLogForm.reset();
       document.getElementById("logFiringType").value = "BISQUE";
       document.getElementById("logResultStatus").value = "PENDING";
@@ -424,6 +449,7 @@
     }
 
     function renderSelectedLog(log) {
+      selectedLog = log;
       document.getElementById("logTitle").value = log.title || "";
       document.getElementById("logFiringType").value = log.firing_type || "OTHER";
       document.getElementById("logPlannedCone").value = log.planned_cone || "";
@@ -442,6 +468,167 @@
         <div class="summary-tile"><div class="label">Photos</div><div class="summary-value">${Number(log.snapshot_count || 0)}</div></div>
         <div class="summary-tile"><div class="label">Created</div><div class="summary-value">${formatTimestamp(log.created_at)}</div></div>
       `;
+    }
+
+    function fahrenheit(c) { return c * 1.8 + 32; }
+
+    function formatReportDuration(seconds) {
+      const minutes = Math.round(seconds / 60);
+      return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+    }
+
+    function addReportStat(label, value) {
+      const tile = document.createElement("div");
+      tile.className = "summary-tile";
+      const caption = document.createElement("div");
+      caption.className = "label";
+      caption.textContent = label;
+      const metric = document.createElement("div");
+      metric.className = "summary-value";
+      metric.textContent = value;
+      tile.append(caption, metric);
+      reportStats.appendChild(tile);
+    }
+
+    function renderReport(report, log) {
+      currentReport = report;
+      reportStats.replaceChildren();
+      reportChart.hidden = true;
+      reportLegend.hidden = true;
+      reportDetails.textContent = "";
+      reportRawLink.hidden = true;
+      rebuildReportButton.hidden = !(log && log.ended_at_utc);
+      rebuildReportButton.textContent = report ? "Rebuild report" : "Build report";
+      if (!report) {
+        reportStatus.textContent = !log
+          ? "Select a firing log to see its saved temperature history."
+          : log.ended_at_utc
+            ? "No saved report yet. Build it from available readings."
+            : "The report will be captured automatically when you save an end time.";
+        return;
+      }
+      const summary = report.summary;
+      reportStatus.textContent = `Coverage: ${report.status.toUpperCase()} · Captured ${formatTimestamp(report.captured_at_utc)}` +
+        (report.stale ? " · Log dates changed; this chart still shows the original saved interval." : "");
+      addReportStat("Duration", formatReportDuration(summary.duration_seconds));
+      addReportStat("Peak", summary.peak_temp_c == null ? "Unavailable" : `${fahrenheit(summary.peak_temp_c).toFixed(1)}°F`);
+      addReportStat("Readings", Number(summary.sample_count).toLocaleString());
+      addReportStat("Faults", Number(summary.fault_count).toLocaleString());
+      addReportStat("Coverage gaps", String(summary.gap_count));
+      addReportStat("Avg. climb to peak", summary.average_climb_c_per_hour == null ? "Unavailable" : `${(summary.average_climb_c_per_hour * 1.8).toFixed(0)}°F/hr`);
+      const planned = summary.planned_runs || [];
+      const details = [
+        `Saved window: ${formatTimestamp(report.started_at_utc)} to ${formatTimestamp(report.ended_at_utc)}.`,
+        summary.peak_at_utc ? `Peak reached ${formatTimestamp(summary.peak_at_utc)}.` : "",
+        `Sources: ${summary.sources.join(", ") || "no readings"}.`,
+        planned.length ? `Recorded profiles: ${planned.map(run => run.profile.name).join(", ")}.` : "No recorded profile snapshot for this firing.",
+        ...(summary.warnings || []),
+      ];
+      reportDetails.textContent = details.filter(Boolean).join(" ");
+      if (summary.sample_count > 0) {
+        reportRawLink.href = `/api/firing-logs/${log.id}/raw.csv.gz`;
+        reportRawLink.hidden = false;
+      }
+      if (report.samples.some(point => point.avg_temp_c != null) || planned.some(run => run.points.length)) {
+        reportChart.hidden = false;
+        reportLegend.hidden = false;
+        drawReportChart();
+      }
+    }
+
+    function drawReportChart() {
+      if (!currentReport || reportChart.hidden) return;
+      const report = currentReport;
+      const actual = report.samples;
+      const planned = report.summary.planned_runs || [];
+      const width = Math.max(280, reportChart.clientWidth);
+      const height = 320;
+      const scale = window.devicePixelRatio || 1;
+      reportChart.width = width * scale;
+      reportChart.height = height * scale;
+      const ctx = reportChart.getContext("2d");
+      ctx.scale(scale, scale);
+      const start = Date.parse(report.started_at_utc);
+      const end = Date.parse(report.ended_at_utc);
+      const temps = actual.flatMap(point => [point.min_temp_c, point.max_temp_c])
+        .concat(planned.flatMap(run => run.points.map(point => point.temp_c)))
+        .filter(value => value != null && Number.isFinite(value)).map(fahrenheit);
+      if (!temps.length || end <= start) return;
+      const min = Math.min(...temps), max = Math.max(...temps);
+      const padding = Math.max(10, (max - min) * 0.06);
+      const low = min - padding, high = max + padding;
+      const left = 60, right = width - 14, top = 16, bottom = height - 30;
+      const x = stamp => left + (Date.parse(stamp) - start) / (end - start) * (right - left);
+      const y = tempC => bottom - (fahrenheit(tempC) - low) / (high - low) * (bottom - top);
+      ctx.fillStyle = "#0b1524";
+      ctx.fillRect(0, 0, width, height);
+      ctx.font = "11px system-ui";
+      ctx.fillStyle = "#94a3b8";
+      ctx.strokeStyle = "#334155";
+      ctx.textAlign = "right";
+      for (let i = 0; i <= 4; i++) {
+        const lineY = top + (bottom - top) * i / 4;
+        ctx.beginPath(); ctx.moveTo(left, lineY); ctx.lineTo(right, lineY); ctx.stroke();
+        ctx.fillText(`${Math.round(high - (high - low) * i / 4)}°F`, left - 6, lineY + 4);
+      }
+      ctx.textAlign = "center";
+      for (let i = 0; i <= 4; i++) {
+        const lineX = left + (right - left) * i / 4;
+        ctx.fillText(formatReportDuration((end - start) / 1000 * i / 4), lineX, height - 9);
+      }
+      ctx.strokeStyle = "rgba(56,189,248,0.25)";
+      actual.forEach(point => {
+        if (point.avg_temp_c == null) return;
+        ctx.beginPath(); ctx.moveTo(x(point.timestamp_utc), y(point.min_temp_c));
+        ctx.lineTo(x(point.timestamp_utc), y(point.max_temp_c)); ctx.stroke();
+      });
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 2;
+      let last = null;
+      ctx.beginPath();
+      actual.forEach(point => {
+        if (point.avg_temp_c == null) { last = null; return; }
+        const px = x(point.timestamp_utc), py = y(point.avg_temp_c);
+        if (last && point.minute_index === last.minute_index + 1) ctx.lineTo(px, py);
+        else { ctx.moveTo(px, py); ctx.lineTo(px + 0.1, py); }
+        last = point;
+      });
+      ctx.stroke();
+      ctx.strokeStyle = "#e2e8f0";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([7, 5]);
+      planned.forEach(run => {
+        ctx.beginPath();
+        run.points.forEach((point, index) => {
+          if (index === 0) ctx.moveTo(x(point.timestamp_utc), y(point.temp_c));
+          else ctx.lineTo(x(point.timestamp_utc), y(point.temp_c));
+        });
+        ctx.stroke();
+      });
+      ctx.setLineDash([]);
+    }
+
+    window.addEventListener("resize", drawReportChart);
+
+    rebuildReportButton.addEventListener("click", async () => {
+      if (!selectedLogId) return;
+      if (currentReport && !window.confirm("Replace the saved report using the saved log dates and available readings?")) return;
+      const logId = selectedLogId;
+      rebuildReportButton.disabled = true;
+      reportStatus.textContent = "Building report…";
+      try {
+        await window.KilnUI.postJson(`/api/firing-logs/${logId}/report/rebuild`, {});
+        if (selectedLogId === logId) await loadLog(logId, false);
+      } catch (error) {
+        if (selectedLogId === logId) reportStatus.textContent = String(error.message || error);
+      } finally {
+        rebuildReportButton.disabled = false;
+      }
+    });
+
+    function savedInputTime(input, savedValue) {
+      return savedValue && input === toLocalInputValue(savedValue)
+        ? savedValue : fromLocalInputValue(input);
     }
 
     function renderLinkedEvents(events) {
@@ -505,6 +692,7 @@
       selectedLogId = logId;
       setLogStatus("", false);
       renderSelectedLog(payload.log);
+      renderReport(payload.report, payload.log);
       renderLinkedEvents(payload.events || []);
       renderLinkedPhotos(payload.snapshots || []);
       if (updateList) {
@@ -526,8 +714,8 @@
         firing_type: document.getElementById("logFiringType").value,
         planned_cone: document.getElementById("logPlannedCone").value.trim(),
         result_status: document.getElementById("logResultStatus").value,
-        started_at_utc: fromLocalInputValue(document.getElementById("logStartedAt").value),
-        ended_at_utc: fromLocalInputValue(document.getElementById("logEndedAt").value),
+        started_at_utc: savedInputTime(document.getElementById("logStartedAt").value, selectedLog?.started_at_utc),
+        ended_at_utc: savedInputTime(document.getElementById("logEndedAt").value, selectedLog?.ended_at_utc),
         description: document.getElementById("logDescription").value.trim(),
         result_summary: document.getElementById("logResultSummary").value.trim(),
         post_mortem: document.getElementById("logPostMortem").value.trim(),

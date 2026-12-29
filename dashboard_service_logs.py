@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dashboard_service_core import *
+from firing_reports import capture_firing_report, read_firing_report
 
 def parse_firing_log_payload(payload: dict) -> dict:
     title = str(payload.get("title", "")).strip()
@@ -242,10 +243,12 @@ def fetch_firing_log_detail(firing_log_id: int) -> dict:
             """,
             (firing_log_id,),
         ).fetchall()
+        report = read_firing_report(connection, row)
     finally:
         connection.close()
 
     return {
+        "report": report,
         "log": {
             "id": row["id"],
             "title": row["title"],
@@ -337,6 +340,7 @@ def create_firing_log(payload: dict) -> dict:
             started_at_utc=parsed["started_at_utc"],
             ended_at_utc=parsed["ended_at_utc"],
         )
+        capture_firing_report(connection, firing_log_id)
         connection.commit()
     finally:
         connection.close()
@@ -380,6 +384,7 @@ def update_firing_log(firing_log_id: int, payload: dict) -> dict:
             started_at_utc=parsed["started_at_utc"],
             ended_at_utc=parsed["ended_at_utc"],
         )
+        capture_firing_report(connection, firing_log_id)
         connection.commit()
     finally:
         connection.close()
@@ -408,6 +413,35 @@ def refresh_firing_log_related_data(firing_log_id: int) -> dict:
     finally:
         connection.close()
     return {"ok": True, "id": firing_log_id}
+
+def rebuild_firing_log_report(firing_log_id: int) -> dict:
+    connection = open_readwrite_connection()
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        status = capture_firing_report(connection, firing_log_id, rebuild=True)
+        connection.commit()
+    finally:
+        connection.close()
+    return {"ok": True, "id": firing_log_id, "report_status": status}
+
+
+def download_firing_log_raw(firing_log_id: int) -> bytes:
+    connection = open_readonly_connection()
+    if connection is None:
+        raise ValueError("firing report not found")
+    try:
+        if not table_exists(connection, "firing_log_summary"):
+            raise ValueError("firing report not found")
+        row = connection.execute(
+            "SELECT raw_samples_gzip FROM firing_log_summary WHERE firing_log_id=?",
+            (firing_log_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("firing report not found")
+        return row["raw_samples_gzip"]
+    finally:
+        connection.close()
+
 
 def upload_firing_log_photo(firing_log_id: int, payload: dict) -> dict:
     content_base64 = str(payload.get("content_base64", "")).strip()
@@ -537,6 +571,18 @@ def build_firing_log_markdown(firing_log_id: int) -> str:
             )
     else:
         lines.append("- None recorded.")
+    report = detail.get("report")
+    if report:
+        summary = report["summary"]
+        peak = summary["peak_temp_c"]
+        lines.extend(["", "## Permanent temperature report", "",
+                      f"- Coverage: {report['status']}" + (" (log dates differ from saved report)" if report["stale"] else ""),
+                      f"- Captured window: {report['started_at_utc']} to {report['ended_at_utc']}",
+                      f"- Raw samples: {summary['sample_count']:,}",
+                      f"- Sensor faults: {summary['fault_count']:,}",
+                      f"- Peak: {peak:.1f} C / {peak * 1.8 + 32:.1f} F" if peak is not None else "- Peak: unavailable",
+                      f"- Coverage gaps: {summary['gap_count']}",
+                      f"- Raw sample download: /api/firing-logs/{firing_log_id}/raw.csv.gz"])
     lines.append("")
     return "\n".join(lines)
 

@@ -87,7 +87,20 @@ def fetch_active_profile_run(connection: sqlite3.Connection) -> dict | None:
     if not isinstance(profile_id, int) or not started_at_text:
         return None
 
-    profile = fetch_profile_by_id(connection, profile_id)
+    profile = None
+    run_id = active_run.get("tracking_run_id")
+    if isinstance(run_id, int) and table_exists(connection, "profile_tracking_runs"):
+        saved = connection.execute(
+            "SELECT profile_json FROM profile_tracking_runs WHERE id=?", (run_id,)
+        ).fetchone()
+        if saved:
+            snapshot = json.loads(saved["profile_json"])
+            profile = parse_profile_payload(snapshot)
+            profile.id = snapshot["id"]
+            profile.created_at = snapshot.get("created_at")
+            profile.updated_at = snapshot.get("updated_at")
+    if profile is None:
+        profile = fetch_profile_by_id(connection, profile_id)
     if profile is None:
         return None
 
@@ -269,15 +282,24 @@ def delete_profile(profile_id: int) -> dict:
             except json.JSONDecodeError:
                 active_payload = None
             if isinstance(active_payload, dict) and active_payload.get("profile_id") == profile_id:
+                close_tracking_run(connection, datetime.now(timezone.utc).isoformat())
                 connection.execute("DELETE FROM dashboard_state WHERE key = 'active_profile_run'")
         connection.commit()
     finally:
         connection.close()
     return {"ok": True}
 
+def close_tracking_run(connection: sqlite3.Connection, stopped_at: str) -> None:
+    connection.execute(
+        "UPDATE profile_tracking_runs SET stopped_at_utc=? WHERE stopped_at_utc IS NULL",
+        (stopped_at,),
+    )
+
+
 def activate_profile(profile_id: int) -> dict:
     connection = open_readwrite_connection()
     try:
+        connection.execute("BEGIN IMMEDIATE")
         profile = fetch_profile_by_id(connection, profile_id)
         if profile is None:
             raise ValueError("profile not found")
@@ -299,10 +321,18 @@ def activate_profile(profile_id: int) -> dict:
             if latest_good_sample is not None
             else profile.segments[0].target_temp_c
         )
+        started_at = datetime.now(timezone.utc).isoformat()
+        close_tracking_run(connection, started_at)
+        cursor = connection.execute(
+            """INSERT INTO profile_tracking_runs
+               (profile_id, started_at_utc, start_temp_c, profile_json) VALUES (?, ?, ?, ?)""",
+            (profile_id, started_at, start_temp_c, json.dumps(profile_to_payload(profile, start_temp_c))),
+        )
         run_payload = {
             "profile_id": profile_id,
-            "started_at": datetime.now(timezone.utc).isoformat(),
+            "started_at": started_at,
             "start_temp_c": start_temp_c,
+            "tracking_run_id": cursor.lastrowid,
         }
         set_dashboard_state_value(connection, "active_profile_run", json.dumps(run_payload))
         connection.commit()
@@ -314,6 +344,8 @@ def activate_profile(profile_id: int) -> dict:
 def stop_profile_tracking() -> dict:
     connection = open_readwrite_connection()
     try:
+        connection.execute("BEGIN IMMEDIATE")
+        close_tracking_run(connection, datetime.now(timezone.utc).isoformat())
         connection.execute("DELETE FROM dashboard_state WHERE key = 'active_profile_run'")
         connection.commit()
     finally:

@@ -25,6 +25,7 @@ from profiles import (
     validate_profile,
 )
 from storage.sqlite_logger import SQLiteLogger
+from firing_reports import ensure_report_schema
 
 HISTORY_WINDOWS = {
     "1h": timedelta(hours=1),
@@ -287,6 +288,7 @@ def open_readwrite_connection() -> sqlite3.Connection:
         ON firing_log_snapshots(firing_log_id, captured_at_utc)
         """
     )
+    ensure_report_schema(connection)
     connection.commit()
     return connection
 
