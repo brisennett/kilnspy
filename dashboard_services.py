@@ -44,6 +44,8 @@ from dashboard_service_history import (
 )
 from dashboard_service_logs import (
     build_firing_log_markdown,
+    download_firing_log_raw,
+    rebuild_firing_log_report,
     create_firing_log,
     fetch_firing_log_detail,
     fetch_firing_logs,
