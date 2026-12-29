@@ -344,6 +344,8 @@ def activate_profile(profile_id: int) -> dict:
 def stop_profile_tracking() -> dict:
     connection = open_readwrite_connection()
     try:
+        connection.execute("BEGIN IMMEDIATE")
+        close_tracking_run(connection, datetime.now(timezone.utc).isoformat())
         connection.execute("DELETE FROM dashboard_state WHERE key = 'active_profile_run'")
         connection.commit()
     finally:

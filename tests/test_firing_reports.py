@@ -159,6 +159,45 @@ class FiringReportTests(unittest.TestCase):
         self.assertEqual(runs[0]["points"][0]["temp_c"], 20)
         self.assertEqual(runs[0]["points"][-1]["timestamp_utc"], self.end.isoformat())
 
+    def test_stopped_tracking_run_is_closed_and_excluded_from_later_reports(self):
+        self.insert(0, 20)
+        profile_id = install_empirical_profiles()[0]["id"]
+        stopped_at = self.start + timedelta(minutes=30)
+        with patch("dashboard_service_profiles.datetime", wraps=datetime) as clock:
+            clock.now.return_value = self.start
+            activate_profile(profile_id)
+            clock.now.return_value = stopped_at
+            stop_profile_tracking()
+            # Stopping again must not move the original stop timestamp.
+            clock.now.return_value = stopped_at + timedelta(minutes=2)
+            stop_profile_tracking()
+
+        self.assertIsNone(fetch_profiles()["active_run"])
+        with sqlite3.connect(self.db) as con:
+            self.assertEqual(
+                con.execute("SELECT stopped_at_utc FROM profile_tracking_runs").fetchone()[0],
+                stopped_at.isoformat(),
+            )
+
+        # A firing that overlaps the run must end the planned overlay at Stop.
+        overlapping_id = create_firing_log(self.payload(
+            end=stopped_at + timedelta(minutes=10)
+        ))["id"]
+        runs = fetch_firing_log_detail(overlapping_id)["report"]["summary"]["planned_runs"]
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0]["stopped_at_utc"], stopped_at.isoformat())
+        self.assertEqual(runs[0]["points"][-1]["timestamp_utc"], stopped_at.isoformat())
+
+        # This later window is still within the original multi-hour plan,
+        # but the actual tracking session had already been stopped.
+        later_id = create_firing_log(self.payload(
+            start=stopped_at + timedelta(minutes=1),
+            end=stopped_at + timedelta(minutes=5),
+        ))["id"]
+        self.assertEqual(
+            fetch_firing_log_detail(later_id)["report"]["summary"]["planned_runs"], []
+        )
+
     def test_missing_data_rebuild_preserves_existing_snapshot(self):
         self.insert(0, 20)
         log_id = create_firing_log(self.payload())["id"]
